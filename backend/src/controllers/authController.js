@@ -4,7 +4,10 @@ const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const { z } = require('zod');
 const { legal } = require('../config/legal');
-const saltRounds = 10;
+const saltRounds = 12;
+
+// bcrypt solo usa los primeros 72 BYTES (una tilde o una ñ ocupan 2, un emoji 4): más allá se ignoraría
+const fitsBcrypt = (v) => Buffer.byteLength(v, 'utf8') <= 72;
 
 // ---------------------- REGISTER ----------------------
 const registerSchema = z.object({
@@ -12,7 +15,7 @@ const registerSchema = z.object({
   telefono: z.string().trim().regex(/^[+\d][\d\s-]{6,19}$/).optional().or(z.literal('')),
   username: z.string().trim().toLowerCase().regex(/^[a-z0-9_.]{3,20}$/),
   email: z.string().trim().toLowerCase().email().max(254),
-  contraseña: z.string().min(8).max(72), // bcrypt ignora a partir del byte 72
+  contraseña: z.string().min(8).max(72).refine(fitsBcrypt),
   // Debe llegar marcada: es la constancia de que el usuario ha leído la política de privacidad
   aceptaPolitica: z.literal(true),
 });
@@ -82,8 +85,9 @@ const publicUser = (u) => ({ id: u.id, nombre: u.nombre, username: u.username, r
 
 exports.login = async (req, res) => {
   try {
-    const identifier = String(req.body.identifier || '').trim().toLowerCase();
-    const password = String(req.body.password || '');
+    // En Express 5, req.body es undefined si la petición llega sin cuerpo JSON
+    const identifier = String(req.body?.identifier || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
 
     const column = EMAIL_RE.test(identifier) ? 'email'
                  : USERNAME_RE.test(identifier) ? 'username'

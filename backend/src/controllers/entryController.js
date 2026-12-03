@@ -11,7 +11,7 @@ function calcularDuracion(entrada, salida) {
 // ========== REGISTRAR ENTRADA O SALIDA ==========
 exports.registerEntry = async (req, res) => {
   try {
-    const { qr_code } = req.body;
+    const { qr_code } = req.body ?? {}; // Express 5: undefined si llega sin cuerpo JSON
 
     // 1. Validar que llegue el qr_code y tenga formato de UUID
     if (typeof qr_code !== 'string' || !/^[0-9a-f-]{36}$/i.test(qr_code)) {

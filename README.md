@@ -157,7 +157,7 @@ El escáner está pensado para dejarse abierto en una tablet de recepción. Para
 
 1. Conecta el dispositivo a la misma red y abre `http://IP_DEL_SERVIDOR:5000/login.html`.
 2. **La cámara solo funciona en `https://` o `localhost`** (restricción de los navegadores). Con `http://` y una IP, el botón de cámara falla, aunque la introducción manual del código sí funciona. Para producción usa HTTPS (por ejemplo Caddy como proxy inverso); para pruebas, un túnel como `cloudflared tunnel --url http://localhost:5000`.
-3. Si hay un proxy delante, deja `trust proxy` activado en `server.js`; si no lo hay, quítalo.
+3. Si hay un proxy delante (Caddy, nginx), pon `TRUST_PROXY=1` en `backend/.env`. Si no lo hay, déjalo en `0`: con `1` y sin proxy, cualquiera podría saltarse los límites de intentos inventándose la IP.
 
 ## Puesta en marcha
 
@@ -173,6 +173,7 @@ El escáner está pensado para dejarse abierto en una tablet de recepción. Para
    ```
    ```env
    PORT=5000
+   TRUST_PROXY=0      # 1 solo si hay un proxy (Caddy/nginx) delante
    SUPABASE_URL=https://TU_PROYECTO.supabase.co
    SUPABASE_SERVICE_ROLE_KEY=tu_service_role_key   # solo en el servidor, nunca en el frontend
    JWT_SECRET=una_cadena_larga_y_aleatoria_de_32+_caracteres
@@ -205,11 +206,11 @@ El escáner está pensado para dejarse abierto en una tablet de recepción. Para
 
 ## Seguridad
 
-- Contraseñas con **bcrypt**; login resistente a inyección de filtros y a enumeración de usuarios por tiempo de respuesta.
+- Contraseñas con **bcrypt** (coste 12, máximo 72 bytes); login resistente a inyección de filtros y a enumeración de usuarios por tiempo de respuesta.
 - **JWT** de 8 h (30 días para la cuenta `scanner`); el rol y el estado activo se revalidan en la BD en cada petición.
 - Rutas de administración y datos de otros socios protegidas en el servidor; el escáner solo admite `admin` o `scanner` (mínimo privilegio).
 - `helmet` con CSP estricta (solo scripts propios), sin CORS abierto y cuerpo de las peticiones limitado a 10 kb.
-- Límite de intentos en login/registro, en cambios de perfil y contraseña, en acciones destructivas del admin y un límite general de la API.
+- Límite de intentos en login/registro (por IP y, en el login, también por cuenta), en cambios de perfil y contraseña, en acciones destructivas del admin y un límite general de la API.
 - Validación de todo lo que entra con `zod` (lista blanca, rechaza campos no previstos) y errores internos que nunca se envían al cliente.
 - Auditoría de los cambios de perfil y de las acciones del admin sobre cuentas.
 - **RLS activado** en Supabase: el acceso a los datos solo se hace desde el backend con la `service_role` key.
@@ -272,7 +273,8 @@ El CI no usa ningún secreto. Cuando haya tests de la API se ejecutarán con una
 - Librerías de QR (`qrcodejs` y `html5-qrcode`) servidas desde `frontend/vendor`, sin CDN. La CSP solo permite scripts propios (`'self'`).
 - Política de privacidad y términos de uso (borrador, con los datos legales por rellenar), aceptación al registrarse con prueba de versión y fecha, y fuentes servidas desde el propio servidor.
 - Páginas 403 y 404, y URLs sin `.html` (`/`, `/login`, `/admin`...).
-- CI con GitHub Actions (sintaxis y ESLint) y Dependabot.
+- CI con GitHub Actions (sintaxis, ESLint y `npm audit`) y Dependabot.
+- Sesión 1 de seguridad: dependencias sin vulnerabilidades conocidas, Express 5, `trust proxy` configurable, límite de intentos por cuenta y limpieza de dependencias.
 
 ### 🔜 Siguiente
 
@@ -292,9 +294,6 @@ El CI no usa ningún secreto. Cuando haya tests de la API se ejecutarán con una
 - [ ] Definir cuánto tiempo se conserva (ver RGPD).
 
 ### 🧹 Pendiente de limpieza y calidad
-- [ ] Quitar las dependencias que ya no se usan (`bcryptjs` y `cors`).
-- [ ] Actualizar `nodemon`: `package.json` tiene la versión 1.x, muy antigua; la 3.x es la actual.
-- [ ] Ejecutar `npm audit` y revisar el resultado (y valorar añadirlo al CI).
 - [ ] Escaneo de secretos (Gitleaks) y CodeQL en el CI.
 - [ ] Botón para regenerar el QR en el perfil (el endpoint `POST /api/users/me/qr` ya existe).
 - [ ] Tests automáticos de la API (permisos por rol, validaciones y rutas de admin), que se ejecuten en el CI.

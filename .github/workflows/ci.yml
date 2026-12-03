@@ -36,6 +36,11 @@ jobs:
       - name: Comprobar la sintaxis de todos los .js
         run: find backend/src frontend/js -name '*.js' -print0 | xargs -0 -n1 node --check
 
+      # Falla si alguna dependencia de producción tiene una vulnerabilidad alta o crítica conocida
+      - name: Vulnerabilidades en dependencias (npm audit)
+        run: npm audit --omit=dev --audit-level=high
+        working-directory: backend
+
       - name: Lint (ESLint)
         run: npm run lint
         working-directory: backend
