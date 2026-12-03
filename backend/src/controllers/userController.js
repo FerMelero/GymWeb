@@ -4,7 +4,7 @@ const bcrypt = require('bcrypt');
 const { z } = require('zod');
 const { validNifCif } = require('../utils/validators');
 
-const saltRounds = 10;
+const saltRounds = 12;
 const PROFILE_COLUMNS =
   'id, email, nombre, telefono, username, rol, activo, created_at, qr_code, direccion, nombre_fiscal, nif_cif, direccion_cobro';
 
@@ -77,7 +77,9 @@ const deleteSchema = z.strictObject({
 
 const passwordSchema = z.strictObject({
   contraseñaActual: passwordField('La contraseña').min(1, 'Introduce tu contraseña actual'),
-  contraseñaNueva: passwordField('La contraseña').min(8, 'La nueva contraseña debe tener al menos 8 caracteres'),
+  contraseñaNueva: passwordField('La contraseña').min(8, 'La nueva contraseña debe tener al menos 8 caracteres')
+    // bcrypt solo usa los primeros 72 bytes: tildes, ñ y emojis ocupan más de uno
+    .refine((v) => Buffer.byteLength(v, 'utf8') <= 72, 'La contraseña es demasiado larga: acórtala o usa menos tildes y símbolos'),
 });
 
 // ---------------------- Utilidades ----------------------

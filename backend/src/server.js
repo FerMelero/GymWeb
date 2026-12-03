@@ -13,7 +13,11 @@ const app = express();
 const PORT = process.env.PORT || 5000;
 
 app.disable('x-powered-by');
-app.set('trust proxy', 1); // detrás de nginx/Caddy; necesario para limitar por IP real
+// IP real del visitante. Solo hay que fiarse de la cabecera X-Forwarded-For si delante hay un
+// proxy (Caddy/nginx) que la escribe: sin proxy, cualquiera puede inventarse una IP en cada
+// petición y saltarse los límites de intentos. TRUST_PROXY = número de proxies delante (0 = ninguno).
+const trustProxy = Number(process.env.TRUST_PROXY || 0);
+app.set('trust proxy', Number.isInteger(trustProxy) && trustProxy > 0 ? trustProxy : false);
 
 // Cabeceras de seguridad.
 app.use(helmet({
@@ -43,6 +47,17 @@ const authLimiter = rateLimit({
   legacyHeaders: false,
   message: { success: false, message: 'Demasiados intentos, espera unos minutos' },
 });
+// Límite por cuenta en el login: no depende de la IP, así que cambiar de IP no sirve para seguir
+// probando contraseñas contra el mismo usuario. Solo cuentan los intentos fallidos.
+const loginAccountLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  skipSuccessfulRequests: true,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req) => `cuenta:${String(req.body?.identifier ?? '').trim().toLowerCase().slice(0, 254)}`,
+  message: { success: false, message: 'Demasiados intentos, espera unos minutos' },
+});
 const apiLimiter = rateLimit({
   windowMs: 60 * 1000,
   limit: 120,
@@ -70,6 +85,7 @@ const adminActionLimiter = rateLimit({
 });
 
 app.use('/api/auth/login', authLimiter);
+app.post('/api/auth/login', loginAccountLimiter);
 app.use('/api/auth/register', authLimiter);
 app.patch('/api/users/me', profileLimiter);
 app.patch('/api/users/me/password', profileLimiter);
