@@ -110,7 +110,7 @@
       renderUser(user);
 
       const entries = (list.data.entries || [])
-        .filter((e) => e.user_id === user.id) // un admin recibe todas las entradas
+        .filter((e) => e.user_id === user.id) // el servidor ya devuelve solo las propias; por si acaso
         .sort((a, b) => new Date(b.entrada_timestamp) - new Date(a.entrada_timestamp));
       renderEntries(entries);
       setTimeout(() => document.body.classList.add('loaded'), 1000);
@@ -187,7 +187,7 @@
         fields: [
           { name: 'contraseñaActual', label: 'Contraseña actual', type: 'password', icon: 'lock', required: true, span: true, autocomplete: 'current-password' },
           {
-            name: 'contraseñaNueva', label: 'Nueva contraseña', type: 'password', icon: 'lock', required: true, autocomplete: 'new-password', hint: 'Entre 8 y 72 caracteres.',
+            name: 'contraseñaNueva', label: 'Nueva contraseña', type: 'password', icon: 'lock', required: true, autocomplete: 'new-password', hint: 'Mínimo 8 caracteres. Mejor una frase de varias palabras: es más segura y fácil de recordar.',
             validate: (v, vals) => (v.length < 8 ? 'Mínimo 8 caracteres' : v.length > 72 ? 'Máximo 72 caracteres' : v === vals.contraseñaActual ? 'Debe ser distinta de la actual' : ''),
           },
           {
@@ -201,6 +201,8 @@
           method: 'PATCH',
           body: { contraseñaActual: values.contraseñaActual, contraseñaNueva: values.contraseñaNueva },
         });
+        // Las demás sesiones se cierran; esta sigue abierta con el token nuevo
+        if (res.ok && data.success && data.token) Session.setToken(data.token);
         return { ok: res.ok && data.success, message: data.message, errors: data.errors };
       },
     });

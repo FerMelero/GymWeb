@@ -1,13 +1,11 @@
 const supabase = require('../config/supabase');
 const bcrypt = require('bcrypt');
-const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const { z } = require('zod');
 const { legal } = require('../config/legal');
+const { signSessionToken } = require('../utils/tokens');
+const { passwordProblem } = require('../utils/passwordPolicy');
 const saltRounds = 12;
-
-// bcrypt solo usa los primeros 72 BYTES (una tilde o una ñ ocupan 2, un emoji 4): más allá se ignoraría
-const fitsBcrypt = (v) => Buffer.byteLength(v, 'utf8') <= 72;
 
 // ---------------------- REGISTER ----------------------
 const registerSchema = z.object({
@@ -15,7 +13,7 @@ const registerSchema = z.object({
   telefono: z.string().trim().regex(/^[+\d][\d\s-]{6,19}$/).optional().or(z.literal('')),
   username: z.string().trim().toLowerCase().regex(/^[a-z0-9_.]{3,20}$/),
   email: z.string().trim().toLowerCase().email().max(254),
-  contraseña: z.string().min(8).max(72).refine(fitsBcrypt),
+  contraseña: z.string().max(200), // longitud, bytes y fortaleza: passwordProblem, más abajo
   // Debe llegar marcada: es la constancia de que el usuario ha leído la política de privacidad
   aceptaPolitica: z.literal(true),
 });
@@ -33,6 +31,12 @@ exports.register = async (req, res) => {
       });
     }
     const { email, contraseña, nombre, telefono, username } = parsed.data;
+
+    // Contraseña: mínimo 8 caracteres, máximo 72 bytes y difícil de adivinar (ni común ni con sus datos)
+    const weak = passwordProblem(contraseña, [nombre, username, email, email.split('@')[0]]);
+    if (weak) {
+      return res.status(400).json({ success: false, message: weak, errors: { contraseña: weak } });
+    }
 
     const password_hash = await bcrypt.hash(contraseña, saltRounds);
 
@@ -101,7 +105,7 @@ exports.login = async (req, res) => {
     // .eq() escapa el valor: no hay inyección de filtros
     const { data: user } = await supabase
       .from('users')
-      .select('id, nombre, username, rol, activo, password_hash')
+      .select('id, nombre, username, rol, activo, password_hash, token_version')
       .eq(column, identifier)
       .maybeSingle();
 
@@ -116,11 +120,7 @@ exports.login = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Cuenta desactivada. Contacta con recepción' });
     }
 
-    const token = jwt.sign(
-      { id: user.id, rol: user.rol },
-      process.env.JWT_SECRET,
-      { algorithm: 'HS256', expiresIn: user.rol === 'scanner' ? '30d' : '8h' }
-    );
+    const token = signSessionToken(user);
 
     res.json({ success: true, token, user: publicUser(user) });
   // error por consola, ya no devuelve info de supabase

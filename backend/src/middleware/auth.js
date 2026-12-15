@@ -23,11 +23,13 @@ const authMiddleware = async (req, res, next) => {
 
         const { data: user } = await supabase
             .from('users')
-            .select('id, rol, activo')
+            .select('id, rol, activo, token_version')
             .eq('id', decoded.id)
             .maybeSingle();
 
-        if (!user || !user.activo) {
+        // tv distinto = la contraseña cambió después de crear este token: esa sesión ya está cerrada.
+        // Los tokens anteriores a esta versión no llevan tv y también dejan de valer (hay que volver a entrar).
+        if (!user || !user.activo || decoded.tv !== (user.token_version ?? 0)) {
             return res
                 .status(401)
                 .json({ success: false, message: 'Token inválido o expirado' });
