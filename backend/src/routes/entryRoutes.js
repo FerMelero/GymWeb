@@ -6,8 +6,11 @@ const { authMiddleware, adminMiddleware, scannerMiddleware } = require('../middl
 // Registrar entrada/salida (admin o cuenta 'scanner' de la tablet de recepción)
 router.post('/', authMiddleware, scannerMiddleware, entryController.registerEntry);
 
-// Ver mi historial o todas las entradas (según rol)
+// Ver mi historial (siempre el propio, también para un admin)
 router.get('/', authMiddleware, entryController.getEntries);
+
+// Historial de todos, paginado (solo admin)
+router.get('/all', authMiddleware, adminMiddleware, entryController.getAllEntries);
 
 // Ver entradas de hoy (solo admin)
 router.get('/today', authMiddleware, adminMiddleware, entryController.getTodayEntries);
