@@ -1,4 +1,5 @@
 const supabase = require('../config/supabase');
+const { z } = require('zod');
 
 // Función para calcular duración entre dos fechas
 function calcularDuracion(entrada, salida) {
@@ -129,20 +130,14 @@ exports.registerEntry = async (req, res) => {
 // ========== VER HISTORIAL DE ENTRADAS ==========
 exports.getEntries = async (req, res) => {
   try {
-    let query = supabase
+    // Siempre el historial PROPIO, también para un admin (el de todos: GET /api/entries/all, paginado).
+    // Las 1000 visitas más recientes de una persona bastan para su perfil y sus estadísticas.
+    const { data: entries, error } = await supabase
       .from('entries')
-      .select(`
-        *,
-        users (id, nombre, email, username)
-      `)
-      .order('entrada_timestamp', { ascending: false });
-
-    // Si NO es admin, solo ver sus propias entradas
-    if (req.userRol !== 'admin') {
-      query = query.eq('user_id', req.userId);
-    }
-
-    const { data: entries, error } = await query;
+      .select('id, user_id, entrada_timestamp, salida_timestamp')
+      .eq('user_id', req.userId)
+      .order('entrada_timestamp', { ascending: false })
+      .limit(1000);
 
     if (error) throw error;
 
@@ -161,6 +156,49 @@ exports.getEntries = async (req, res) => {
   }
 };
 
+// ========== HISTORIAL DE TODOS (SOLO ADMIN, PAGINADO) ==========
+const allSchema = z.object({
+  page: z.coerce.number().int().min(1).max(100000).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+
+exports.getAllEntries = async (req, res) => {
+  try {
+    const parsed = allSchema.safeParse(req.query);
+    if (!parsed.success) {
+      return res.status(400).json({ success: false, message: 'Parámetros no válidos' });
+    }
+    const { page, limit } = parsed.data;
+
+    const { count, error: countError } = await supabase
+      .from('entries')
+      .select('id', { count: 'exact', head: true });
+    if (countError) throw countError;
+
+    const total = count ?? 0;
+    const pages = Math.ceil(total / limit);
+    const current = Math.min(page, Math.max(pages, 1));
+    const from = (current - 1) * limit;
+
+    let entries = [];
+    if (total) {
+      const { data, error } = await supabase
+        .from('entries')
+        .select('id, user_id, entrada_timestamp, salida_timestamp, users (id, nombre, username)')
+        .order('entrada_timestamp', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, from + limit - 1);
+      if (error) throw error;
+      entries = data;
+    }
+
+    return res.json({ success: true, page: current, limit, total, pages, entries });
+  } catch (error) {
+    console.error('Error en getAllEntries:', error);
+    return res.status(500).json({ success: false, message: 'Error al obtener el historial' });
+  }
+};
+
 // ========== VER ENTRADAS DE HOY (SOLO ADMIN) ==========
 exports.getTodayEntries = async (req, res) => {
   try {
@@ -172,7 +210,7 @@ exports.getTodayEntries = async (req, res) => {
       .from('entries')
       .select(`
         *,
-        users (id, nombre, email, username)
+        users (id, nombre, username)
       `)
       .gte('entrada_timestamp', hoy.toISOString())
       .order('entrada_timestamp', { ascending: false });
@@ -208,7 +246,7 @@ exports.getCurrentlyInside = async (req, res) => {
       .from('entries')
       .select(`
         *,
-        users (id, nombre, email, username)
+        users (id, nombre, username)
       `)
       .is('salida_timestamp', null)
       .order('entrada_timestamp', { ascending: false });

@@ -4,7 +4,13 @@
   const $ = (id) => document.getElementById(id);
   const REFRESH_MS = 15000;
 
-  let users = [];
+  let users = [];       // la página actual de socios (búsqueda, filtro y páginas van en el servidor)
+  let usersPage = 1;
+  let usersPages = 0;
+  let usersStats = { total: 0, activos: 0 };
+  let usersRequest = 0; // para descartar respuestas que llegan tarde
+  let searchTimer;
+  const USERS_LIMIT = 25;
   let inside = [];
   let lastUpdate = null;
   let firstLoad = true;
@@ -28,16 +34,18 @@
   }
 
   // ---------- Usuarios ----------
+  function renderUsersPager() {
+    $('usersPagerInfo').textContent = usersPages ? `Página ${usersPage} de ${usersPages}` : '—';
+    $('usersPrev').disabled = usersPage <= 1;
+    $('usersNext').disabled = usersPage >= usersPages;
+  }
+
   function renderUsers() {
-    const q = $('search').value.trim().toLowerCase();
-    const role = $('roleFilter').value;
-    const list = users.filter((u) =>
-      (!role || u.rol === role) &&
-      (!q || [u.nombre, u.username, u.email].some((v) => String(v || '').toLowerCase().includes(q)))
-    );
+    const list = users;
+    renderUsersPager();
 
     if (!list.length) {
-      $('usersBody').innerHTML = emptyRow(7, 'search', 'Sin resultados', users.length ? 'Prueba con otra búsqueda o filtro.' : 'Todavía no hay socios registrados.');
+      $('usersBody').innerHTML = emptyRow(7, 'search', 'Sin resultados', usersStats.total ? 'Prueba con otra búsqueda o filtro.' : 'Todavía no hay socios registrados.');
       return;
     }
 
@@ -262,6 +270,48 @@
     $('updated').textContent = secs < 5 ? 'En directo · actualizado ahora' : `En directo · hace ${secs} s`;
   }
 
+  // ---------- Carga de socios (paginada; búsqueda y filtro en el servidor) ----------
+  function usersParams() {
+    const params = new URLSearchParams({ page: usersPage, limit: USERS_LIMIT });
+    const q = $('search').value.trim();
+    const rol = $('roleFilter').value;
+    if (q) params.set('q', q);
+    if (rol) params.set('rol', rol);
+    return params;
+  }
+
+  function applyUsers(data) {
+    users = data.users || [];
+    usersPage = data.page || 1;
+    usersPages = data.pages || 0;
+    usersStats = data.stats || usersStats;
+    setStat('statUsers', usersStats.total);
+    $('statUsersSub').textContent = `${usersStats.activos} activos`;
+    renderUsers();
+  }
+
+  function showUsersError(status, data) {
+    users = [];
+    usersPages = 0;
+    renderUsersPager();
+    $('usersBody').innerHTML = status === 400
+      ? emptyRow(7, 'search', 'Búsqueda no válida', 'Usa solo letras, números, espacios y los símbolos @ . _ + -')
+      : emptyRow(7, 'alert', 'Error', escapeHtml(data.message || 'No se pudieron cargar los usuarios'));
+  }
+
+  async function loadUsers() {
+    const mine = ++usersRequest;
+    try {
+      const { res, data } = await apiFetch(`/api/users?${usersParams()}`);
+      if (mine !== usersRequest) return; // llegó una respuesta más nueva
+      if (res.status === 403) { location.replace('/403'); return; }
+      if (res.ok && data.success) applyUsers(data);
+      else showUsersError(res.status, data);
+    } catch {
+      if (mine === usersRequest) toast('Error de conexión con el servidor', 'error');
+    }
+  }
+
   // ---------- Carga de datos ----------
   async function load() {
     const btn = $('refreshBtn');
@@ -269,8 +319,9 @@
     btn.querySelector('svg').style.animation = 'spin .8s linear infinite';
 
     try {
+      const usersMine = ++usersRequest;
       const [u, t, ins] = await Promise.all([
-        apiFetch('/api/users'),
+        apiFetch(`/api/users?${usersParams()}`),
         apiFetch('/api/entries/today'),
         apiFetch('/api/entries/inside'),
       ]);
@@ -280,13 +331,12 @@
         return;
       }
 
-      if (u.data.success) {
-        users = u.data.users || [];
-        setStat('statUsers', users.length);
-        $('statUsersSub').textContent = `${users.filter((x) => x.activo).length} activos`;
-        renderUsers();
+      if (usersMine !== usersRequest) {
+        // mientras tanto se pidió otra búsqueda o página: esa ya ha pintado la tabla
+      } else if (u.res.ok && u.data.success) {
+        applyUsers(u.data);
       } else {
-        $('usersBody').innerHTML = emptyRow(7, 'alert', 'Error', escapeHtml(u.data.message || 'No se pudieron cargar los usuarios'));
+        showUsersError(u.res.status, u.data);
       }
 
       if (t.data.success) renderToday(t.data);
@@ -310,8 +360,14 @@
     }
   }
 
-  $('search').addEventListener('input', renderUsers);
-  $('roleFilter').addEventListener('change', renderUsers);
+  const reloadUsersFromStart = () => { usersPage = 1; loadUsers(); };
+  $('search').addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(reloadUsersFromStart, 350);
+  });
+  $('roleFilter').addEventListener('change', reloadUsersFromStart);
+  $('usersPrev').addEventListener('click', () => { if (usersPage > 1) { usersPage--; loadUsers(); } });
+  $('usersNext').addEventListener('click', () => { if (usersPage < usersPages) { usersPage++; loadUsers(); } });
   $('refreshBtn').addEventListener('click', async () => {
     await load();
     toast('Datos actualizados', 'success', 1800);

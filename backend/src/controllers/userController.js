@@ -3,10 +3,16 @@ const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 const { z } = require('zod');
 const { validNifCif } = require('../utils/validators');
+const { passwordProblem } = require('../utils/passwordPolicy');
+const { signSessionToken } = require('../utils/tokens');
 
 const saltRounds = 12;
 const PROFILE_COLUMNS =
   'id, email, nombre, telefono, username, rol, activo, created_at, qr_code, direccion, nombre_fiscal, nif_cif, direccion_cobro';
+
+// Lo que ve un admin de un socio: lo mismo pero sin el código QR, que es la llave de entrada al gimnasio
+const ADMIN_COLUMNS =
+  'id, email, nombre, telefono, username, rol, activo, created_at, direccion, nombre_fiscal, nif_cif, direccion_cobro';
 
 const BILLING_FIELDS = ['nombre_fiscal', 'nif_cif', 'direccion_cobro'];
 const FIELD_LABELS = {
@@ -77,9 +83,7 @@ const deleteSchema = z.strictObject({
 
 const passwordSchema = z.strictObject({
   contraseñaActual: passwordField('La contraseña').min(1, 'Introduce tu contraseña actual'),
-  contraseñaNueva: passwordField('La contraseña').min(8, 'La nueva contraseña debe tener al menos 8 caracteres')
-    // bcrypt solo usa los primeros 72 bytes: tildes, ñ y emojis ocupan más de uno
-    .refine((v) => Buffer.byteLength(v, 'utf8') <= 72, 'La contraseña es demasiado larga: acórtala o usa menos tildes y símbolos'),
+  contraseñaNueva: passwordField('La contraseña'), // longitud, bytes y fortaleza: passwordProblem
 });
 
 // ---------------------- Utilidades ----------------------
@@ -123,7 +127,7 @@ function duplicateField(error) {
 }
 
 // Aplica solo los campos que realmente cambian y responde con el resultado
-async function saveChanges(res, { actorId, targetId, current, patch, action }) {
+async function saveChanges(res, { actorId, targetId, current, patch, action, columns = PROFILE_COLUMNS }) {
   const changes = {};
   for (const [key, value] of Object.entries(patch)) {
     if ((current[key] ?? null) !== value) changes[key] = value;
@@ -138,7 +142,7 @@ async function saveChanges(res, { actorId, targetId, current, patch, action }) {
     .from('users')
     .update(changes)
     .eq('id', targetId)
-    .select(PROFILE_COLUMNS)
+    .select(columns)
     .single();
 
   if (error) {
@@ -178,29 +182,73 @@ exports.regenerateQr = async (req, res) => {
   }
 };
 
-exports.getAllUsers = async(req, res) => {
+// ---------------------- Admin: listado de usuarios (paginado, con búsqueda) ----------------------
+// Sin comas, paréntesis ni comillas: el texto va dentro de un filtro .or() de PostgREST
+const SEARCH_RE = /^[\p{L}\p{N} @._+-]*$/u;
+
+const listSchema = z.object({
+  page: z.coerce.number().int().min(1).max(100000).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(25),
+  q: z.string().trim().max(60).regex(SEARCH_RE).optional(),
+  rol: z.enum(['user', 'admin', 'scanner']).optional(),
+});
+
+// Sin qr_code ni datos de facturación: el listado solo muestra contacto, rol y estado
+const LIST_COLUMNS = 'id, email, nombre, telefono, username, rol, activo, created_at';
+
+exports.getAllUsers = async (req, res) => {
   try {
-    const { data, error } = await supabase
-      .from('users')
-      .select('id, email, nombre, telefono, username, rol, activo, created_at, qr_code')
-      .order('created_at', { ascending: false });
+    const parsed = listSchema.safeParse(req.query);
+    if (!parsed.success) return fail(res, 400, 'Filtros no válidos');
+    const { page, limit, q, rol } = parsed.data;
 
+    const applyFilters = (qb) => {
+      let out = qb;
+      if (rol) out = out.eq('rol', rol);
+      if (q) {
+        // Entre comillas dobles para que los puntos y la arroba de un email no rompan el filtro
+        const like = `"%${q}%"`;
+        out = out.or(`nombre.ilike.${like},username.ilike.${like},email.ilike.${like}`);
+      }
+      return out;
+    };
+
+    const [filtered, all, active] = await Promise.all([
+      applyFilters(supabase.from('users').select('id', { count: 'exact', head: true })),
+      supabase.from('users').select('id', { count: 'exact', head: true }),
+      supabase.from('users').select('id', { count: 'exact', head: true }).eq('activo', true),
+    ]);
+    for (const r of [filtered, all, active]) if (r.error) throw r.error;
+
+    const total = filtered.count ?? 0;
+    const pages = Math.ceil(total / limit);
+    const current = Math.min(page, Math.max(pages, 1)); // si se borraron socios, la última página que exista
+    const from = (current - 1) * limit;
+
+    let users = [];
+    if (total) {
+      const { data, error } = await applyFilters(supabase.from('users').select(LIST_COLUMNS))
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, from + limit - 1);
       if (error) throw error;
+      users = data;
+    }
 
-      res.json({
-        success: true,
-        count: data.length,
-        users: data
+    res.json({
+      success: true,
+      page: current,
+      limit,
+      total,
+      pages,
+      stats: { total: all.count ?? 0, activos: active.count ?? 0 },
+      users,
     });
-    
   } catch (error) {
     console.error('Error en getAllUsers:', error);
-    res.status(500).json({
-      success: false,
-      message: 'Error al obtener usuarios',
-    });
+    fail(res, 500, 'Error al obtener usuarios');
   }
-}
+};
 
 exports.getMyProfile = async(req, res) => {
     try {
@@ -233,7 +281,7 @@ exports.getUserById = async (req, res) => {
   try {
     const { data, error } = await supabase
       .from('users')
-      .select(PROFILE_COLUMNS)
+      .select(ADMIN_COLUMNS)
       .eq('id', req.params.id)
       .maybeSingle();
 
@@ -317,7 +365,7 @@ exports.changeMyPassword = async (req, res) => {
 
     const { data: user, error: findError } = await supabase
       .from('users')
-      .select('id, password_hash')
+      .select('id, rol, nombre, username, email, password_hash, token_version')
       .eq('id', req.userId)
       .maybeSingle();
     if (findError) throw findError;
@@ -330,12 +378,23 @@ exports.changeMyPassword = async (req, res) => {
       });
     }
 
+    const weak = passwordProblem(contraseñaNueva, [user.nombre, user.username, user.email, String(user.email || '').split('@')[0]]);
+    if (weak) return fail(res, 400, weak, { contraseñaNueva: weak });
+
+    // Subir token_version cierra todas las sesiones abiertas con la contraseña anterior
+    // (otros dispositivos, o quien la hubiera robado)
     const password_hash = await bcrypt.hash(contraseñaNueva, saltRounds);
-    const { error } = await supabase.from('users').update({ password_hash }).eq('id', req.userId);
+    const token_version = (user.token_version ?? 0) + 1;
+    const { error } = await supabase.from('users').update({ password_hash, token_version }).eq('id', req.userId);
     if (error) throw error;
 
     await audit(req.userId, req.userId, 'password_change', ['password']);
-    res.json({ success: true, message: 'Contraseña actualizada correctamente' });
+    // Token nuevo para que ESTE dispositivo siga con la sesión abierta
+    res.json({
+      success: true,
+      message: 'Contraseña actualizada. Se han cerrado las sesiones abiertas en otros dispositivos.',
+      token: signSessionToken({ ...user, token_version }),
+    });
   } catch (error) {
     console.error('Error en changeMyPassword:', error);
     fail(res, 500, 'No se pudo cambiar la contraseña. Inténtalo de nuevo.');
@@ -354,7 +413,7 @@ exports.updateUserByAdmin = async (req, res) => {
 
     const { data: current, error: findError } = await supabase
       .from('users')
-      .select(PROFILE_COLUMNS)
+      .select(ADMIN_COLUMNS)
       .eq('id', req.params.id)
       .maybeSingle();
     if (findError) throw findError;
@@ -374,6 +433,7 @@ exports.updateUserByAdmin = async (req, res) => {
       current,
       patch,
       action: billingChanged ? 'admin_update_billing' : 'admin_update',
+      columns: ADMIN_COLUMNS,
     });
   } catch (error) {
     console.error('Error en updateUserByAdmin:', error);
@@ -397,7 +457,7 @@ exports.setUserStatus = async (req, res) => {
 
     const { data: target, error: findError } = await supabase
       .from('users')
-      .select(PROFILE_COLUMNS)
+      .select(ADMIN_COLUMNS)
       .eq('id', req.params.id)
       .maybeSingle();
     if (findError) throw findError;
@@ -421,7 +481,7 @@ exports.setUserStatus = async (req, res) => {
       .from('users')
       .update({ activo })
       .eq('id', target.id)
-      .select(PROFILE_COLUMNS)
+      .select(ADMIN_COLUMNS)
       .single();
     if (error) throw error;
 

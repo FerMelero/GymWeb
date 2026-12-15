@@ -3,6 +3,7 @@ updates:
   # Dependencias del backend: avisa de actualizaciones y de vulnerabilidades
   - package-ecosystem: npm
     directory: /backend
+    target-branch: develop   # los PR entran por develop, como el resto (feature → develop → main)
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
@@ -14,5 +15,6 @@ updates:
   # Mantiene al día las versiones de las Actions del CI
   - package-ecosystem: github-actions
     directory: /
+    target-branch: develop
     schedule:
       interval: weekly
