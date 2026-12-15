@@ -82,6 +82,10 @@ const Session = {
     localStorage.setItem('nombre', user.nombre || '');
     localStorage.setItem('username', user.username || '');
   },
+  // Tras cambiar la contraseña el servidor manda un token nuevo: los anteriores dejan de valer
+  setToken(token) {
+    localStorage.setItem('token', token);
+  },
   clear() {
     ['token', 'role', 'nombre', 'username'].forEach((k) => localStorage.removeItem(k));
   },
