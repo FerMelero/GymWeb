@@ -35,7 +35,7 @@ Sistema de control de acceso para gimnasios. Cada socio tiene un código QR pers
 GymWeb/
 ├── backend/
 │   ├── .env.example           # Plantilla de variables de entorno
-│   ├── sql/                   # Scripts para Supabase (columnas, auditoría, borrado de cuentas)
+│   ├── sql/                   # Scripts para Supabase (schema.sql = esquema completo; el resto, cambios por pasos)
 │   └── src/
 │       ├── server.js          # Servidor, helmet, límites de intentos, rutas, 404
 │       ├── config/            # Cliente de Supabase y datos legales (legal.js)
@@ -65,16 +65,17 @@ GymWeb/
 | POST | `/api/auth/login` | Público | Iniciar sesión, devuelve JWT |
 | GET | `/api/users/me` | Usuario | Mi perfil |
 | PATCH | `/api/users/me` | Usuario | Editar mis datos (email/usuario piden la contraseña actual) |
-| PATCH | `/api/users/me/password` | Usuario | Cambiar mi contraseña |
+| PATCH | `/api/users/me/password` | Usuario | Cambiar mi contraseña (cierra las demás sesiones y devuelve un token nuevo) |
 | POST | `/api/users/me/qr` | Usuario | Regenerar mi QR |
 | GET | `/api/users/:id` | Admin | Ver un usuario con sus datos de facturación |
 | PATCH | `/api/users/:id` | Admin | Corregir contacto y facturación de un usuario |
 | PATCH | `/api/users/:id/status` | Admin | Activar o desactivar una cuenta |
 | DELETE | `/api/users/:id` | Admin | Eliminar una cuenta y su historial |
 | GET | `/api/audit` | Admin | Consultar el registro de auditoría (paginado, con filtros) |
-| GET | `/api/users` | Admin | Listar usuarios |
+| GET | `/api/users` | Admin | Listar usuarios, paginado: `page`, `limit` (máx. 100), `q` (busca en nombre, usuario y email), `rol`. Sin el QR |
 | POST | `/api/entries` | Admin o Scanner | Registrar entrada/salida por QR |
-| GET | `/api/entries` | Usuario | Mi historial (el admin ve todos) |
+| GET | `/api/entries` | Usuario | Mi historial (siempre el propio, también para un admin) |
+| GET | `/api/entries/all` | Admin | Historial de todos, paginado: `page`, `limit` (máx. 100) |
 | GET | `/api/entries/today` | Admin | Entradas de hoy |
 | GET | `/api/entries/inside` | Admin | Quién está dentro ahora |
 
@@ -182,19 +183,10 @@ El escáner está pensado para dejarse abierto en una tablet de recepción. Para
 
 3. **Preparar la base de datos en Supabase** (SQL Editor, en este orden)
 
-   1. Crea las tablas `users` (`id`, `email`, `password_hash`, `nombre`, `telefono`, `username`, `rol`, `activo`, `qr_code`, `created_at`) y `entries` (`id`, `user_id`, `entrada_timestamp`, `salida_timestamp`). Si `rol` tiene una restricción `CHECK`, debe permitir `user`, `admin` y `scanner`.
-   2. Restricciones, índice y RLS:
-      ```sql
-      alter table users add constraint users_email_key    unique (email);
-      alter table users add constraint users_username_key unique (username);
-      alter table users add constraint users_qr_code_key  unique (qr_code);
-      create unique index entries_one_open_per_user on entries (user_id) where salida_timestamp is null;
-      alter table users   enable row level security;
-      alter table entries enable row level security;
-      ```
-   3. Ejecuta [backend/sql/edicion_perfil.sql](backend/sql/edicion_perfil.sql): columnas de dirección y facturación, y la tabla `audit_log` (con RLS).
-   4. Ejecuta [backend/sql/baja_usuarios.sql](backend/sql/baja_usuarios.sql): función para eliminar cuentas.
-   5. Ejecuta [backend/sql/rgpd.sql](backend/sql/rgpd.sql): columnas con la versión de la política aceptada y la fecha. **Sin esto el registro falla.**
+   1. Ejecuta [backend/sql/schema.sql](backend/sql/schema.sql): todas las tablas, restricciones, índices, RLS y permisos.
+   2. Ejecuta [backend/sql/baja_usuarios.sql](backend/sql/baja_usuarios.sql): función para eliminar cuentas.
+
+   Los demás scripts de `backend/sql/` (`edicion_perfil.sql`, `rgpd.sql`, `seguridad_sesion2.sql`) son los cambios por pasos que se aplicaron a la base de datos que ya existía. Un proyecto nuevo no los necesita.
 
 4. **Rellenar los datos legales** en [backend/src/config/legal.js](backend/src/config/legal.js) (ver la sección *Protección de datos (RGPD)*).
 
@@ -206,14 +198,16 @@ El escáner está pensado para dejarse abierto en una tablet de recepción. Para
 
 ## Seguridad
 
+- **Contraseñas difíciles de adivinar** (registro y cambio): mínimo 8 caracteres y nivel 2 o más en zxcvbn (`@zxcvbn-ts`, con diccionario español). Rechaza las más usadas (`12345678`, `gimnasio`), los patrones de teclado y las que contienen el nombre, el usuario o el email.
 - Contraseñas con **bcrypt** (coste 12, máximo 72 bytes); login resistente a inyección de filtros y a enumeración de usuarios por tiempo de respuesta.
-- **JWT** de 8 h (30 días para la cuenta `scanner`); el rol y el estado activo se revalidan en la BD en cada petición.
+- **JWT** de 8 h (30 días para la cuenta `scanner`); el rol y el estado activo se revalidan en la BD en cada petición. Al cambiar la contraseña se cierran todas las demás sesiones (columna `token_version`).
 - Rutas de administración y datos de otros socios protegidas en el servidor; el escáner solo admite `admin` o `scanner` (mínimo privilegio).
 - `helmet` con CSP estricta (solo scripts propios), sin CORS abierto y cuerpo de las peticiones limitado a 10 kb.
 - Límite de intentos en login/registro (por IP y, en el login, también por cuenta), en cambios de perfil y contraseña, en acciones destructivas del admin y un límite general de la API.
 - Validación de todo lo que entra con `zod` (lista blanca, rechaza campos no previstos) y errores internos que nunca se envían al cliente.
 - Auditoría de los cambios de perfil y de las acciones del admin sobre cuentas.
-- **RLS activado** en Supabase: el acceso a los datos solo se hace desde el backend con la `service_role` key.
+- **RLS activado** en Supabase: el acceso a los datos solo se hace desde el backend con la `service_role` key. Además, los roles públicos (`anon`, `authenticated`) no tienen ningún permiso y GraphQL está desactivado, por si algún día RLS se desactivara por error.
+- **Datos mínimos:** el listado de socios y la ficha que ve el admin no incluyen el código QR (es la llave de entrada), y cada persona solo recibe su propio historial.
 - En producción, servir siempre por **HTTPS** (la cámara del escáner lo exige fuera de localhost).
 
 ## Protección de datos (RGPD)
@@ -256,7 +250,7 @@ En cada push y pull request a `main` o `develop` se ejecuta [.github/workflows/c
 
 Para ejecutar el lint en local: `cd backend && npm run lint`.
 
-**Dependabot** ([.github/dependabot.yml](.github/dependabot.yml)) abre cada semana un pull request con las actualizaciones de dependencias del backend y de las versiones de las Actions, y avisa de vulnerabilidades.
+**Dependabot** ([.github/dependabot.yml](.github/dependabot.yml)) abre cada semana, contra `develop`, un pull request con las actualizaciones de dependencias del backend y de las versiones de las Actions, y avisa de vulnerabilidades.
 
 **Recomendado en GitHub** (Settings → Branches → regla para `main`): exigir que el CI pase antes de fusionar un pull request.
 
@@ -275,13 +269,13 @@ El CI no usa ningún secreto. Cuando haya tests de la API se ejecutarán con una
 - Páginas 403 y 404, y URLs sin `.html` (`/`, `/login`, `/admin`...).
 - CI con GitHub Actions (sintaxis, ESLint y `npm audit`) y Dependabot.
 - Sesión 1 de seguridad: dependencias sin vulnerabilidades conocidas, Express 5, `trust proxy` configurable, límite de intentos por cuenta y limpieza de dependencias.
+- Sesión 2 de seguridad: sin permisos públicos en Supabase y GraphQL desactivado, esquema completo en `backend/sql/schema.sql`, cambiar la contraseña cierra las demás sesiones, contraseñas débiles rechazadas, listados paginados y sin QR, Dependabot hacia `develop` y ESLint 10.
 
 ### 🔜 Siguiente
 
 **1. Correo electrónico** (requiere elegir un servicio de envío, por ejemplo Resend, SendGrid o SMTP propio, y guardar su clave en `.env`)
 - [ ] Recuperar la contraseña con un enlace por email ("He olvidado mi contraseña"). Hoy un socio que la pierde se queda sin acceso y el admin no puede ayudarle.
 - [ ] Verificar por correo los cambios de email (hoy solo se exige la contraseña actual).
-- [ ] Al cambiar la contraseña, invalidar las sesiones abiertas (hoy un token anterior sigue valiendo hasta que caduca, 8 h).
 
 **2. Alta de usuarios desde el panel**
 - [ ] Que el admin pueda crear un socio (para recepción, sin que tenga que registrarse él).
