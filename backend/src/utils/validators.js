@@ -39,4 +39,11 @@ function validCif(v) {
 // Recibe el valor ya en mayúsculas y sin espacios ni guiones
 const validNifCif = (v) => validDni(v) || validNie(v) || validCif(v);
 
-module.exports = { validNifCif };
+// Caracteres de control (nulo, saltos de línea, tabuladores...) y los que cambian la dirección del
+// texto (U+202E y similares, sirven para disfrazar un nombre en pantalla). Ningún campo de una sola
+// línea los necesita; el nulo, además, hace fallar a PostgreSQL con un error 500.
+const UNSAFE_TEXT = /[\p{Cc}\u200E\u200F\u202A-\u202E\u2066-\u2069]/u;
+const safeText = (v) => !UNSAFE_TEXT.test(v);
+const UNSAFE_TEXT_MESSAGE = 'contiene caracteres no permitidos';
+
+module.exports = { validNifCif, safeText, UNSAFE_TEXT_MESSAGE };
