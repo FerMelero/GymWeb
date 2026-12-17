@@ -2,7 +2,7 @@ const supabase = require('../config/supabase');
 const crypto = require('crypto');
 const bcrypt = require('bcrypt');
 const { z } = require('zod');
-const { validNifCif } = require('../utils/validators');
+const { validNifCif, safeText, UNSAFE_TEXT_MESSAGE } = require('../utils/validators');
 const { passwordProblem } = require('../utils/passwordPolicy');
 const { signSessionToken } = require('../utils/tokens');
 
@@ -30,11 +30,13 @@ const FIELD_LABELS = {
 // Los campos opcionales vacíos se guardan como null.
 const optionalText = (label, max) =>
   z.string({ error: `${label} no es válido` }).trim().max(max, `${label}: máximo ${max} caracteres`)
+    .refine(safeText, `${label} ${UNSAFE_TEXT_MESSAGE}`)
     .transform((v) => v || null);
 
 const fields = {
   nombre: z.string({ error: 'El nombre no es válido' }).trim()
-    .min(2, 'El nombre debe tener al menos 2 caracteres').max(60, 'El nombre es demasiado largo (máx. 60)'),
+    .min(2, 'El nombre debe tener al menos 2 caracteres').max(60, 'El nombre es demasiado largo (máx. 60)')
+    .refine(safeText, `El nombre ${UNSAFE_TEXT_MESSAGE}`),
   telefono: z.string({ error: 'El teléfono no es válido' }).trim().max(20, 'El teléfono es demasiado largo')
     .refine((v) => v === '' || /^[+\d][\d\s-]{6,19}$/.test(v), 'El teléfono no es válido')
     .transform((v) => v || null),

@@ -5,11 +5,12 @@ const { z } = require('zod');
 const { legal } = require('../config/legal');
 const { signSessionToken } = require('../utils/tokens');
 const { passwordProblem } = require('../utils/passwordPolicy');
+const { safeText } = require('../utils/validators');
 const saltRounds = 12;
 
 // ---------------------- REGISTER ----------------------
 const registerSchema = z.object({
-  nombre: z.string().trim().min(2).max(60),
+  nombre: z.string().trim().min(2).max(60).refine(safeText),
   telefono: z.string().trim().regex(/^[+\d][\d\s-]{6,19}$/).optional().or(z.literal('')),
   username: z.string().trim().toLowerCase().regex(/^[a-z0-9_.]{3,20}$/),
   email: z.string().trim().toLowerCase().email().max(254),
@@ -87,18 +88,29 @@ const DUMMY_HASH = bcrypt.hashSync('dummy-password-no-real', saltRounds);
 // mejor filtramos lo que realmente necesitamos
 const publicUser = (u) => ({ id: u.id, nombre: u.nombre, username: u.username, rol: u.rol });
 
+// Solo textos y con un tamaño razonable ANTES de pasar por las expresiones regulares: un usuario de
+// miles de caracteres hecho a propósito tenía a EMAIL_RE ~1 s calculando (y el servidor parado).
+// Listas u objetos (p. ej. ["usuario"]) tampoco se convierten a texto: se rechazan.
+const loginSchema = z.object({
+  identifier: z.string().max(254),
+  password: z.string().max(72),
+});
+
 exports.login = async (req, res) => {
   try {
     // En Express 5, req.body es undefined si la petición llega sin cuerpo JSON
-    const identifier = String(req.body?.identifier || '').trim().toLowerCase();
-    const password = String(req.body?.password || '');
+    const parsed = loginSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      return res.status(401).json({ success: false, message: 'Credenciales incorrectas' });
+    }
+    const identifier = parsed.data.identifier.trim().toLowerCase();
+    const { password } = parsed.data;
 
     const column = EMAIL_RE.test(identifier) ? 'email'
                  : USERNAME_RE.test(identifier) ? 'username'
                  : null;
 
-                 // longitud máxima de 72 para no sobrecargar
-    if (!column || !password || password.length > 72) {
+    if (!column || !password) {
       return res.status(401).json({ success: false, message: 'Credenciales incorrectas' });
     }
 
@@ -118,6 +130,14 @@ exports.login = async (req, res) => {
 
     if (!user.activo) {
       return res.status(403).json({ success: false, message: 'Cuenta desactivada. Contacta con recepción' });
+    }
+
+    // Contraseñas guardadas con un coste de bcrypt antiguo (10): se vuelven a cifrar con el actual.
+    // Si no, esas cuentas responden más rápido que una inexistente y se delatan por el tiempo.
+    if (bcrypt.getRounds(user.password_hash) < saltRounds) {
+      const password_hash = await bcrypt.hash(password, saltRounds);
+      const { error: rehashError } = await supabase.from('users').update({ password_hash }).eq('id', user.id);
+      if (rehashError) console.error('No se pudo actualizar el cifrado de la contraseña:', rehashError.message);
     }
 
     const token = signSessionToken(user);

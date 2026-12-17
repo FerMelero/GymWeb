@@ -11,8 +11,10 @@ router.patch('/me/password', authMiddleware, userController.changeMyPassword)
 router.post('/me/qr', authMiddleware, userController.regenerateQr)
 
 // Rutas con :id siempre después de /me (si no, "me" se leería como un id)
+// Los ids son UUID: cualquier otra cosa se rechaza aquí (antes llegaba a la BD y daba error 500)
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const validId = (req, res, next) =>
-  /^[A-Za-z0-9-]{1,64}$/.test(req.params.id)
+  UUID_RE.test(req.params.id)
     ? next()
     : res.status(400).json({ success: false, message: 'Identificador no válido' })
 
