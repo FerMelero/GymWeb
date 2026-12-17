@@ -1,8 +1,8 @@
 const express = require('express');
 const helmet = require('helmet');
-const rateLimit = require('express-rate-limit');
+const { rateLimit } = require('express-rate-limit');
 const path = require('path');
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 
 if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
   console.error('❌ Error: JWT_SECRET no está definido o tiene menos de 32 caracteres');
