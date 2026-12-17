@@ -5,7 +5,8 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "lint": "cd .. && backend/node_modules/.bin/eslint -c backend/eslint.config.js backend/src frontend/js"
+    "lint": "cd .. && backend/node_modules/.bin/eslint -c backend/eslint.config.js backend/src backend/security-tests frontend/js",
+    "security-test": "node security-tests/run.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.117.2",
