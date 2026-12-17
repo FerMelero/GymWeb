@@ -36,13 +36,14 @@ GymWeb/
 ├── backend/
 │   ├── .env.example           # Plantilla de variables de entorno
 │   ├── sql/                   # Scripts para Supabase (schema.sql = esquema completo; el resto, cambios por pasos)
+│   ├── security-tests/        # Ataques automáticos contra una copia local (npm run security-test)
 │   └── src/
 │       ├── server.js          # Servidor, helmet, límites de intentos, rutas, 404
 │       ├── config/            # Cliente de Supabase y datos legales (legal.js)
 │       ├── middleware/        # authMiddleware, adminMiddleware, scannerMiddleware
 │       ├── routes/            # auth, users, entries, audit, legal
 │       ├── controllers/       # Lógica de cada ruta
-│       └── utils/             # Validación de NIF/CIF
+│       └── utils/             # Validaciones (NIF/CIF, textos), política de contraseñas y tokens
 └── frontend/                  # Páginas estáticas servidas por Express
     ├── login.html · register.html
     ├── profile.html           # Vista del socio
@@ -188,6 +189,8 @@ El escáner está pensado para dejarse abierto en una tablet de recepción. Para
 
    Los demás scripts de `backend/sql/` (`edicion_perfil.sql`, `rgpd.sql`, `seguridad_sesion2.sql`) son los cambios por pasos que se aplicaron a la base de datos que ya existía. Un proyecto nuevo no los necesita.
 
+   3. En **Authentication → Sign In / Providers**, desactiva *Allow new users to sign up*. La app no usa Supabase Auth (tiene su propio login) y, si está activado, cualquiera puede crear cuentas ahí con la clave pública.
+
 4. **Rellenar los datos legales** en [backend/src/config/legal.js](backend/src/config/legal.js) (ver la sección *Protección de datos (RGPD)*).
 
 5. **Arrancar**
@@ -199,16 +202,50 @@ El escáner está pensado para dejarse abierto en una tablet de recepción. Para
 ## Seguridad
 
 - **Contraseñas difíciles de adivinar** (registro y cambio): mínimo 8 caracteres y nivel 2 o más en zxcvbn (`@zxcvbn-ts`, con diccionario español). Rechaza las más usadas (`12345678`, `gimnasio`), los patrones de teclado y las que contienen el nombre, el usuario o el email.
-- Contraseñas con **bcrypt** (coste 12, máximo 72 bytes); login resistente a inyección de filtros y a enumeración de usuarios por tiempo de respuesta.
+- Contraseñas con **bcrypt** (coste 12, máximo 72 bytes); login resistente a inyección de filtros y a enumeración de usuarios por tiempo de respuesta. Las contraseñas guardadas con el coste antiguo (10) se vuelven a cifrar en el siguiente inicio de sesión.
+- El login solo acepta textos de tamaño razonable antes de comprobarlos con expresiones regulares: un usuario de miles de caracteres hecho a propósito podía tener el servidor ~1 s parado (ReDoS).
 - **JWT** de 8 h (30 días para la cuenta `scanner`); el rol y el estado activo se revalidan en la BD en cada petición. Al cambiar la contraseña se cierran todas las demás sesiones (columna `token_version`).
 - Rutas de administración y datos de otros socios protegidas en el servidor; el escáner solo admite `admin` o `scanner` (mínimo privilegio).
 - `helmet` con CSP estricta (solo scripts propios), sin CORS abierto y cuerpo de las peticiones limitado a 10 kb.
 - Límite de intentos en login/registro (por IP y, en el login, también por cuenta), en cambios de perfil y contraseña, en acciones destructivas del admin y un límite general de la API.
-- Validación de todo lo que entra con `zod` (lista blanca, rechaza campos no previstos) y errores internos que nunca se envían al cliente.
+- Validación de todo lo que entra con `zod` (lista blanca, rechaza campos no previstos) y errores internos que nunca se envían al cliente. Los textos rechazan caracteres de control (nulo, saltos de línea) y los invisibles que invierten el texto para disfrazar un nombre; los ids de la URL tienen que ser UUID.
 - Auditoría de los cambios de perfil y de las acciones del admin sobre cuentas.
 - **RLS activado** en Supabase: el acceso a los datos solo se hace desde el backend con la `service_role` key. Además, los roles públicos (`anon`, `authenticated`) no tienen ningún permiso y GraphQL está desactivado, por si algún día RLS se desactivara por error.
 - **Datos mínimos:** el listado de socios y la ficha que ve el admin no incluyen el código QR (es la llave de entrada), y cada persona solo recibe su propio historial.
 - En producción, servir siempre por **HTTPS** (la cámara del escáner lo exige fuera de localhost).
+- Todo lo anterior se comprueba atacándolo: ver *Pruebas de seguridad*.
+
+## Pruebas de seguridad
+
+`backend/security-tests/` lanza **ataques reales** contra la aplicación y dice si cada defensa aguanta:
+
+```bash
+cd backend
+npm run security-test                      # todos los grupos (~1 min)
+npm run security-test -- login tokens      # solo algunos grupos
+npm run security-test -- --json res.json   # además guarda los resultados
+```
+
+| Grupo | Qué intenta |
+| --- | --- |
+| `cabeceras` | Que falte la CSP, que otra web pueda leer la API (CORS), que los errores muestren trazas internas |
+| `archivos` | Leer `.env`, el código o `.git` con rutas manipuladas (`/../`, `%2e%2e`...); claves dentro del frontend |
+| `login` | Fuerza bruta (también inventando la IP y repartida entre muchas IPs), saber si una cuenta existe por el mensaje o por el tiempo, inyecciones |
+| `tokens` | Tokens sin firma, firmados con otra clave, editados, caducados, de cuentas desactivadas o borradas, tras cambiar la contraseña |
+| `permisos` | Un socio o la tablet usando rutas de admin, subirse el rol (también con `__proto__`), ver datos de otros; un admin tocando lo que no debe |
+| `inyeccion` | Filtros de Supabase en las búsquedas, tipos de datos raros, caracteres invisibles o de control |
+| `xss` | Guardar HTML/JavaScript en el nombre y comprobar que el frontend nunca lo pinta sin escapar |
+| `caida` | Cuerpos enormes, textos pensados para atascar las expresiones regulares (ReDoS) y ráfagas de peticiones |
+| `supabase` | Leer, escribir o borrar **directamente en Supabase** con la clave pública, saltándose el servidor |
+
+**Qué hace y qué no:**
+- Arranca sus propias copias del servidor en puertos libres de tu máquina. **No ataca ningún servidor publicado.**
+- Usa la base de datos del `.env`: crea cuentas `sectest_*@example.com`, las ataca y **las borra al terminar** (y al empezar, si quedaron de una ejecución interrumpida). No toca a los socios reales.
+- El grupo `supabase` necesita `SUPABASE_ANON_KEY` en el `.env` (es la clave pública: Supabase → Project Settings → API Keys). Sin ella, ese grupo se salta.
+- Termina con código 1 si algún ataque funciona, así que se puede usar antes de cada despliegue.
+- No está en el CI: necesita la base de datos real y la clave `service_role`, que no deben estar en GitHub.
+
+Resultado en cada grupo: ✔ el ataque no funcionó · ✘ funcionó (hay que arreglarlo) · ! aviso (decisión aceptada o algo que se configura fuera del código).
 
 ## Protección de datos (RGPD)
 
@@ -254,7 +291,7 @@ Para ejecutar el lint en local: `cd backend && npm run lint`.
 
 **Recomendado en GitHub** (Settings → Branches → regla para `main`): exigir que el CI pase antes de fusionar un pull request.
 
-El CI no usa ningún secreto. Cuando haya tests de la API se ejecutarán con una base de datos simulada; no hay que poner la clave `service_role` de Supabase en los secretos del repositorio.
+El CI no usa ningún secreto. Cuando haya tests de la API se ejecutarán con una base de datos simulada; no hay que poner la clave `service_role` de Supabase en los secretos del repositorio. Por eso las *Pruebas de seguridad* se lanzan a mano, en local.
 
 ## Estado y próximos pasos
 
@@ -270,6 +307,7 @@ El CI no usa ningún secreto. Cuando haya tests de la API se ejecutarán con una
 - CI con GitHub Actions (sintaxis, ESLint y `npm audit`) y Dependabot.
 - Sesión 1 de seguridad: dependencias sin vulnerabilidades conocidas, Express 5, `trust proxy` configurable, límite de intentos por cuenta y limpieza de dependencias.
 - Sesión 2 de seguridad: sin permisos públicos en Supabase y GraphQL desactivado, esquema completo en `backend/sql/schema.sql`, cambiar la contraseña cierra las demás sesiones, contraseñas débiles rechazadas, listados paginados y sin QR, Dependabot hacia `develop` y ESLint 10.
+- Sesión 3 de seguridad: ataques automáticos (`npm run security-test`, 9 grupos, ~95 comprobaciones) y lo que destaparon: login sin ReDoS ni conversión de listas a texto, cifrado antiguo actualizado al entrar, textos sin caracteres de control, ids UUID y consola del servidor sin avisos.
 
 ### 🔜 Siguiente
 
