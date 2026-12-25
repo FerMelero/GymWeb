@@ -9,7 +9,7 @@
     "security-test": "node security-tests/run.js"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.117.2",
+    "@supabase/supabase-js": "^2.121.0",
     "@zxcvbn-ts/core": "^4.3.0",
     "@zxcvbn-ts/language-common": "^4.2.0",
     "@zxcvbn-ts/language-es-es": "^4.1.3",
@@ -24,6 +24,6 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "eslint": "^10.17.0",
-    "globals": "^17.13.0"
+    "globals": "^17.15.1"
   }
 }
